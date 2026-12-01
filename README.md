@@ -1,0 +1,234 @@
+# VulnScanner
+
+Web 应用漏洞扫描器的 **CSRF 检测模块**，从 VulnScanner 项目中抽取为可独立运行的 Python 包。
+
+它不依赖 Web 框架、数据库与消息队列，只依赖 `beautifulsoup4` 与 `lxml`，用不到 20 行的测试替身即可替换真实 HTTP 客户端，因此既能作为扫描引擎的插件运行，也能单独编译、单独测试。
+
+> 本仓库是《软件工程》实验六"编码规范与模块化编程"的交付物：聚焦一个核心模块，完整展示接口契约、模块实现、模块间接口调用、可读性与可维护性验证，以及提交与文档规范。
+
+---
+
+## 目录结构
+
+```
+Vulnscanner/
+├── vulnscanner/                  # 包源码
+│   ├── __init__.py
+│   └── plugins/
+│       ├── __init__.py           # 统一导出，对外只暴露接口与实现
+│       ├── base.py               # 接口层：InjectionPoint / Finding / BasePlugin
+│       └── csrf.py               # 实现层：CSRFPlugin，三条检测规则
+├── tests/
+│   ├── conftest.py               # 测试替身 FakeClient 与注入点夹具
+│   └── test_csrf_plugin.py       # 6 个用例，覆盖命中 / 不命中 / 前置过滤
+├── demo/
+│   └── demo_csrf_standalone.py   # 独立运行演示，退出码即结果
+├── requirements.txt              # 运行时依赖
+├── requirements-dev.txt          # 测试依赖
+├── pyproject.toml                # 打包与 pytest 配置
+└── README.md
+```
+
+---
+
+## 环境要求
+
+| 项 | 要求 |
+|---|---|
+| Python | 3.10 及以上（代码使用了 `dict \| None` 与 `list[str]` 写法） |
+| 运行时依赖 | `beautifulsoup4 >= 4.12`、`lxml >= 5.0` |
+| 测试依赖 | `pytest >= 8.0`（仅开发时使用） |
+| 其他 | 无需 Docker、数据库、Redis、消息队列 |
+
+---
+
+## 快速开始
+
+```bash
+# 1. 安装依赖（建议先建虚拟环境）
+pip install -r requirements.txt
+pip install -r requirements-dev.txt
+
+# 2. 单独运行演示（不装 pytest 也可以）
+python demo/demo_csrf_standalone.py
+
+# 3. 运行测试
+pytest -v
+```
+
+演示脚本的输出：
+
+```
+===== CSRF 插件独立运行演示 =====
+[场景A 无 Token 的表单] 检出 2 条
+        - csrf | 置信度 0.75 | missing_csrf_token
+        - csrf | 置信度 0.70 | cross_origin_accepted
+[场景B 带 Token + 跨域被拒] 检出 0 条
+        （无，符合预期）
+[场景C GET 注入点] 检出 0 条
+        （无，符合预期）
+断言结果： 全部通过        退出码: 0
+```
+
+---
+
+## 模块设计
+
+模块分接口层与实现层两个文件，依赖方向严格单向：实现层依赖接口层，接口层只依赖标准库。
+
+| 类 | 位置 | 职责 |
+|---|---|---|
+| `InjectionPoint` | `vulnscanner/plugins/base.py` | 值对象。描述一个待测注入点：URL、方法、参数名与位置、表单 action 与字段、请求头、Cookie |
+| `Finding` | `vulnscanner/plugins/base.py` | 值对象。描述一条漏洞结果，提供 `to_dict()` 供落库与前端消费 |
+| `BasePlugin` | `vulnscanner/plugins/base.py` | 抽象接口。声明类属性与 `check()` 抽象方法，构造时注入 HTTP 客户端与 WAF 信息 |
+| `CSRFPlugin` | `vulnscanner/plugins/csrf.py` | 具体实现。覆写 `check()`，三条规则判定 CSRF 风险 |
+
+接口层只固定两件事：**依赖怎么进**（构造注入）与**结果长什么样**（`Finding` 结构）。因此：
+
+- 替换真实客户端为测试替身时，插件代码一行不用改；
+- 新增插件时，引擎的调度代码一行不用改。
+
+```python
+class BasePlugin(ABC):
+    name: str = "base"
+    vuln_type: str = "unknown"
+    severity: str = "info"
+
+    def __init__(self, http_client, waf_info: dict | None = None):
+        self.client = http_client
+        self.waf_info = waf_info or {}
+        self.custom_payloads: list[str] = []
+
+    @abstractmethod
+    async def check(self, injection_point: InjectionPoint) -> list[Finding]:
+        """检测注入点是否存在漏洞，空列表表示安全"""
+```
+
+---
+
+## 检测规则
+
+`CSRFPlugin.check()` 先用第 18 行的前置判断过滤掉非 POST 的表单注入点，再依次执行三条规则：
+
+| 规则 | Payload 标识 | 严重度 | 置信度 | 判定依据 |
+|---|---|---|---|---|
+| 表单缺少 CSRF Token | `missing_csrf_token` | medium | 0.75 | POST 表单中不存在名称含 `csrf` / `xsrf` / `nonce` 等字段的 input |
+| Cookie 缺少 SameSite | `missing_samesite` | low | 0.60 | 响应 `Set-Cookie` 中不含 `SameSite` 属性 |
+| 跨域请求被接受 | `cross_origin_accepted` | medium | 0.70 | 带 `Origin: https://evil.com` 的 POST 返回 200 |
+
+`Finding` 共 14 个字段，其中对使用方最关键的是：
+
+| 字段 | 说明 |
+|---|---|
+| `vuln_type` | 漏洞类型，本模块固定为 `csrf` |
+| `severity` | `critical` / `high` / `medium` / `low` / `info` |
+| `confidence` | 置信度 0~1，用于结果去重时保留最高值 |
+| `endpoint` / `parameter` | 漏洞所在 URL 与参数 |
+| `response_evidence` | 响应中的证据片段，供人工复核 |
+| `poc` / `remediation` | 可复现命令与修复建议 |
+
+---
+
+## 新增一个检测插件
+
+以 `CSRFPlugin` 为模板，四步即可：
+
+1. **继承接口**：`class MyPlugin(BasePlugin)`；
+2. **声明标识**：类属性 `name`、`vuln_type`、`severity`；
+3. **实现 `check()`**：签名为 `async def check(self, injection_point: InjectionPoint) -> list[Finding]`，安全时返回空列表；
+4. **注册导出**：在 `vulnscanner/plugins/__init__.py` 中导出，并在主项目的引擎映射表中登记。
+
+```python
+from vulnscanner.plugins.base import BasePlugin, Finding, InjectionPoint
+
+
+class MyPlugin(BasePlugin):
+    """一句话说明这个插件查什么"""
+
+    name = "my"
+    vuln_type = "my"
+
+    async def check(self, ip: InjectionPoint) -> list[Finding]:
+        findings = []
+        # 1) 前置过滤：不关心的注入点直接返回
+        # 2) 发起请求：self.client.get / post
+        # 3) 判定并构造 Finding，没有命中就返回空列表
+        return findings
+```
+
+同时补一个 `tests/test_my_plugin.py`，用 `conftest.py` 里的 `make_client` 与注入点夹具覆盖命中与不命中两条路径。
+
+---
+
+## 集成回主项目
+
+本模块从主项目抽取时**只改了一处**：`csrf.py` 第 5 行的导入路径。
+
+```diff
+- from app.scanner.plugins.base import BasePlugin, InjectionPoint, Finding
++ from vulnscanner.plugins.base import BasePlugin, InjectionPoint, Finding
+```
+
+检测逻辑、字段命名、置信度取值均与主项目保持一致，因此把该行改回 `app.scanner.plugins.base` 即可原地替换回 `backend/app/scanner/plugins/`。主项目侧调用链为：
+
+```
+api/tasks.py → Celery → scan_task.py → engine.py: _create_plugins() → plugin.check(ip) → 去重落库
+```
+
+---
+
+## 已知限制
+
+按实验要求未修改主项目源码，以下问题记录在案供后续改进：
+
+| 问题 | 位置 | 建议 |
+|---|---|---|
+| 静默吞掉全部异常 | `csrf.py` 第 85-86 行 `except Exception: pass` | 改为 `logger.warning(..., exc_info=True)` |
+| 置信度魔法数字硬编码 | `csrf.py` 第 33、51、73 行 | 提取为类常量，便于统一调整与测试引用 |
+| `Finding` 构造三处重复 | `csrf.py` 第 30-43、48-61、70-83 行 | 抽私有工厂方法，避免新增字段时漏改 |
+| `check()` 缺少 docstring | `csrf.py` 第 14 行 | 补充前置条件与三种 Payload 标识的含义 |
+| 冗余判断 | `csrf.py` 第 98-99 行 | 与第 96 行条件重复，属死分支，可删 |
+| 行宽超标 | `csrf.py:80`（107 列）、`base.py:24`（116 列） | 拆分长字符串或改为行内注释换行 |
+
+---
+
+## 实验六要求对照
+
+| 实验要求 | 本仓库的落实 |
+|---|---|
+| ① 学习 Java/Python 编码规范 | 按 PEP 8 / PEP 257 / PEP 484 收敛为六类可判定条款并逐项自查 |
+| ② 编写核心模块代码 | `vulnscanner/plugins/csrf.py`（100 行）+ 接口层 `base.py`（104 行） |
+| ③ 实现模块间接口调用 | 实现层继承接口层，引擎侧只依赖 `BasePlugin.check()`；测试与演示均通过该契约驱动 |
+| ③ 测试可读性与可维护性 | 6 个 pytest 用例 + 独立运行演示 + 行数/函数长度/docstring/行宽四项度量 |
+| ④ 提交代码至 Git 仓库 | 本仓库，提交信息遵循 Conventional Commits |
+| ④ 编写 README 说明 | 即本文件 |
+
+---
+
+## 提交规范
+
+提交信息采用 [Conventional Commits](https://www.conventionalcommits.org/)：`type(scope): subject`。
+
+| 类型 | 用途 |
+|---|---|
+| `feat` | 新增功能，如新增插件 |
+| `fix` | 修复缺陷 |
+| `test` | 新增或修改测试 |
+| `docs` | 文档变更 |
+| `refactor` | 不改变行为的重构 |
+| `chore` | 脚手架、依赖、配置 |
+
+示例：
+
+```
+feat(plugins): add CSRF plugin with three detection rules
+fix(plugins): log exception instead of silent pass in CSRF plugin
+test(plugins): cover cross-origin accepted path
+docs(readme): add plugin development guide
+```
+
+---
+
+## 致谢
+
+模块的接口设计与代码逻辑来自 VulnScanner 项目，本仓库仅做抽取、包化与测试补充。
