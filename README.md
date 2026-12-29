@@ -23,8 +23,11 @@ Vulnscanner/
 │   ├── test_base.py              # 接口层与数据契约测试
 │   ├── test_csrf_plugin.py       # 基础命中 / 不命中 / 前置过滤测试
 │   ├── test_csrf_rules.py        # 三条规则的正常 / 边界 / 异常场景
-│   └── test_csrf_tdd.py          # TDD 先行测试（红 → 绿）
-├── reports/                      # 实验八覆盖率与 JUnit 报告（生成物）
+│   ├── test_csrf_tdd.py          # TDD 先行测试（红 → 绿）
+│   └── test_integration.py       # 实验九：接口交互集成测试（8 个用例）
+├── reports/                      # 覆盖率与 JUnit 报告（生成物）
+│   └── integration/junit.xml     # 实验九集成测试 JUnit
+├── docs/                         # 各实验报告与红绿/集成测试日志
 ├── demo/
 │   └── demo_csrf_standalone.py   # 独立运行演示，退出码即结果
 ├── requirements.txt              # 运行时依赖
@@ -224,7 +227,7 @@ api/tasks.py → Celery → scan_task.py → engine.py: _create_plugins() → pl
 
 ### 3. 测试结果与覆盖率
 
-全量测试 **53 passed**，语句覆盖率 **100%**（94/94）：
+实验八时全量测试 **53 passed**，语句覆盖率 **100%**（94/94）；截至实验九新增 8 个集成用例后全量 **61 passed**：
 
 | 模块 | 语句数 | 覆盖 | 覆盖率 |
 |---|---|---|---|
@@ -238,6 +241,37 @@ api/tasks.py → Celery → scan_task.py → engine.py: _create_plugins() → pl
 - `reports/coverage/index.html`（覆盖率 HTML）
 - `reports/coverage.xml`（覆盖率 XML）
 - `reports/junit.xml`（JUnit 结果）
+
+---
+
+## 实验九：集成测试与缺陷跟踪
+
+实验九在 `tests/test_integration.py` 中新增 8 个集成测试用例，聚焦三个接口交互边界：
+
+| 集成层次 | 参与组件 | 覆盖场景 |
+|---|---|---|
+| 接口层—实现层 | `BasePlugin` / `InjectionPoint` / `Finding` / `CSRFPlugin` | 契约继承、注册表调度、`Finding.to_dict()` 14 字段序列化、包导出边界 |
+| 插件—HTTP 服务 | `CSRFPlugin` + `UrllibHTTPClient` + `ThreadingHTTPServer` | 真实回环 HTTP GET/POST、三条规则联动与独立性、跨域请求头、非 POST 短路、连接拒绝容错 |
+| CLI 进程级 | `demo/demo_csrf_standalone.py` | 子进程退出码、三场景输出、断言结果 |
+
+运行集成测试：
+
+```bash
+pytest tests/test_integration.py -v
+```
+
+结果：集成测试 **8 passed**（4.45s），全量测试 **61 passed**，vulnscanner 包语句覆盖率 **100%**（94/94）。
+生成物：`reports/integration/junit.xml`、`docs/lab9_integration_run.txt`，完整报告见 `docs/实验九-集成测试报告.docx`。
+
+### 缺陷跟踪（GitHub Issues）
+
+3 个缺陷（基于修复前提交 b4bc1be）均已创建 Issue，评论关联修复提交 `474518a` 并关闭为 completed：
+
+| Issue | 缺陷 | 预期 | 实际 |
+|---|---|---|---|
+| [#1](https://github.com/lvguaaa/Vulnscanner/issues/1) | 小写 `method="post"` 表单被跳过 | 检出 `missing_csrf_token` | 返回空列表，漏报 |
+| [#2](https://github.com/lvguaaa/Vulnscanner/issues/2) | 空 `csrf_token` value 被误判为已防护 | 检出 `missing_csrf_token` | 返回空列表，漏报 |
+| [#3](https://github.com/lvguaaa/Vulnscanner/issues/3) | `__RequestVerificationToken` 大小写不匹配 | 识别为已防护，返回 `[]` | 误报 `missing_csrf_token` |
 
 ---
 
