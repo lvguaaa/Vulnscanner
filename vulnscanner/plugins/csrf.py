@@ -11,11 +11,28 @@ class CSRFPlugin(BasePlugin):
     name = "csrf"
     vuln_type = "csrf"
 
+    # CSRF Token 字段名关键字（统一小写，匹配前字段名也转小写）
+    CSRF_FIELD_KEYWORDS = (
+        "csrf",
+        "_token",
+        "authenticity_token",
+        "xsrf",
+        "__requestverificationtoken",
+        "nonce",
+    )
+
     async def check(self, ip: InjectionPoint) -> list[Finding]:
+        """检测 POST 表单缺少 CSRF 防护的三类风险。
+
+        前置条件：method 为 POST（大小写不敏感）且提供 form_action；
+        不满足时直接返回空列表，不发起请求。
+        返回的 Finding.payload 取值：missing_csrf_token / missing_samesite /
+        cross_origin_accepted。
+        """
         findings = []
 
-        # 只检查 POST 表单
-        if ip.method != "POST" or not ip.form_action:
+        # 只检查 POST 表单（HTTP 方法大小写不敏感）
+        if (ip.method or "").upper() != "POST" or not ip.form_action:
             return findings
 
         try:
@@ -88,13 +105,14 @@ class CSRFPlugin(BasePlugin):
         return findings
 
     def _has_csrf_token(self, form) -> bool:
-        """检查表单是否包含 CSRF token"""
-        csrf_names = ["csrf", "csrf_token", "_csrf", "_token", "authenticity_token",
-                       "xsrf", "__RequestVerificationToken", "nonce"]
+        """检查表单是否包含有效的 CSRF token。
+
+        字段名需命中关键字（大小写不敏感），且 value 去空白后非空，
+        以避免空隐藏域被误判为已开启 CSRF 防护。
+        """
         for inp in form.find_all("input"):
             name = (inp.get("name") or "").lower()
-            if any(csrf in name for csrf in csrf_names):
-                return True
-            if inp.get("type") == "hidden" and any(csrf in name for csrf in csrf_names):
+            value = (inp.get("value") or "").strip()
+            if value and any(k in name for k in self.CSRF_FIELD_KEYWORDS):
                 return True
         return False

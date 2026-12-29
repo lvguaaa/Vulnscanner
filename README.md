@@ -19,8 +19,12 @@ Vulnscanner/
 │       ├── base.py               # 接口层：InjectionPoint / Finding / BasePlugin
 │       └── csrf.py               # 实现层：CSRFPlugin，三条检测规则
 ├── tests/
-│   ├── conftest.py               # 测试替身 FakeClient 与注入点夹具
-│   └── test_csrf_plugin.py       # 6 个用例，覆盖命中 / 不命中 / 前置过滤
+│   ├── conftest.py               # 测试替身 FakeClient、注入点与响应夹具
+│   ├── test_base.py              # 接口层与数据契约测试
+│   ├── test_csrf_plugin.py       # 基础命中 / 不命中 / 前置过滤测试
+│   ├── test_csrf_rules.py        # 三条规则的正常 / 边界 / 异常场景
+│   └── test_csrf_tdd.py          # TDD 先行测试（红 → 绿）
+├── reports/                      # 实验八覆盖率与 JUnit 报告（生成物）
 ├── demo/
 │   └── demo_csrf_standalone.py   # 独立运行演示，退出码即结果
 ├── requirements.txt              # 运行时依赖
@@ -37,7 +41,7 @@ Vulnscanner/
 |---|---|
 | Python | 3.10 及以上（代码使用了 `dict \| None` 与 `list[str]` 写法） |
 | 运行时依赖 | `beautifulsoup4 >= 4.12`、`lxml >= 5.0` |
-| 测试依赖 | `pytest >= 8.0`（仅开发时使用） |
+| 测试依赖 | `pytest >= 8.0`、`pytest-cov >= 5.0`、`coverage >= 7.0`（仅开发时使用） |
 | 其他 | 无需 Docker、数据库、Redis、消息队列 |
 
 ---
@@ -54,6 +58,12 @@ python demo/demo_csrf_standalone.py
 
 # 3. 运行测试
 pytest -v
+
+# 4. 运行测试并生成覆盖率与 JUnit 报告
+pytest --cov=vulnscanner --cov-report=term-missing \
+       --cov-report=html:reports/coverage \
+       --cov-report=xml:reports/coverage.xml \
+       --junitxml=reports/junit.xml
 ```
 
 演示脚本的输出：
@@ -179,16 +189,55 @@ api/tasks.py → Celery → scan_task.py → engine.py: _create_plugins() → pl
 
 ## 已知限制
 
-按实验要求未修改主项目源码，以下问题记录在案供后续改进：
+实验八通过测试驱动的修复已在代码中解决：请求方法大小写敏感、CSRF 字段名大小写敏感、空 Token 值误判、冗余隐藏域分支、`check()` 缺少 docstring。以下问题记录在案供后续改进：
 
 | 问题 | 位置 | 建议 |
 |---|---|---|
-| 静默吞掉全部异常 | `csrf.py` 第 85-86 行 `except Exception: pass` | 改为 `logger.warning(..., exc_info=True)` |
-| 置信度魔法数字硬编码 | `csrf.py` 第 33、51、73 行 | 提取为类常量，便于统一调整与测试引用 |
-| `Finding` 构造三处重复 | `csrf.py` 第 30-43、48-61、70-83 行 | 抽私有工厂方法，避免新增字段时漏改 |
-| `check()` 缺少 docstring | `csrf.py` 第 14 行 | 补充前置条件与三种 Payload 标识的含义 |
-| 冗余判断 | `csrf.py` 第 98-99 行 | 与第 96 行条件重复，属死分支，可删 |
-| 行宽超标 | `csrf.py:80`（107 列）、`base.py:24`（116 列） | 拆分长字符串或改为行内注释换行 |
+| 静默吞掉全部异常 | `csrf.py` 第 102-103 行 `except Exception: pass` | 改为 `logger.warning(..., exc_info=True)` |
+| 置信度魔法数字硬编码 | `csrf.py` 第 50、68、90 行 | 提取为类常量，便于统一调整与测试引用 |
+| `Finding` 构造三处重复 | `csrf.py` 第 47-60、65-78、87-100 行 | 抽私有工厂方法，避免新增字段时漏改 |
+
+---
+
+## 实验八：单元测试与 TDD
+
+实验八在实验六的 core 模块（`vulnscanner/plugins/base.py` 与 `csrf.py`）上完成单元测试、覆盖率度量、TDD 与缺陷修复闭环。
+
+### 1. TDD：先写测试，再补全代码
+
+新建 `tests/test_csrf_tdd.py`，先针对三条待修复缺陷写 5 个测试用例，运行得到 **红**：
+
+- `method="post"` 小写表单未被检查（期望检出 `missing_csrf_token`，实际空列表）；
+- `csrf_token` 的 `value=""`、`value="   "`、缺少 `value` 属性三种空 Token 被误判为已有 CSRF 防护。
+
+随后修改 `vulnscanner/plugins/csrf.py` 使其通过，重新运行得到 **绿**。红/绿运行输出保存在 `docs/lab8_tdd_red.txt` 与 `docs/lab8_tdd_green.txt`，完整实验报告见 `docs/实验八-单元测试报告.docx`。
+
+### 2. 修复的缺陷
+
+| 缺陷 | 根因 | 修复 |
+|---|---|---|
+| HTTP 方法大小写敏感 | `ip.method != "POST"` 直接比较 | 改为 `(ip.method or "").upper() != "POST"` |
+| Token 字段名大小写敏感 | 关键字表包含 `__RequestVerificationToken`，而字段名未转小写 | 关键字全部小写，比较前 `name.lower()` |
+| 空 Token 被误判为已防护 | 仅判断字段名存在，不校验 `value` | 要求 `(value or "").strip()` 非空 |
+| 冗余隐藏域分支 | 第 98-99 行与第 96 行条件重复 | 删除死分支 |
+| `check()` 缺少 docstring | 无前置条件与返回值说明 | 补充前置条件与三种 Payload 标识 |
+
+### 3. 测试结果与覆盖率
+
+全量测试 **53 passed**，语句覆盖率 **100%**（94/94）：
+
+| 模块 | 语句数 | 覆盖 | 覆盖率 |
+|---|---|---|---|
+| `vulnscanner/__init__.py` | 1 | 1 | 100% |
+| `vulnscanner/plugins/__init__.py` | 3 | 3 | 100% |
+| `vulnscanner/plugins/base.py` | 57 | 57 | 100% |
+| `vulnscanner/plugins/csrf.py` | 33 | 33 | 100% |
+
+测试报告生成物：
+
+- `reports/coverage/index.html`（覆盖率 HTML）
+- `reports/coverage.xml`（覆盖率 XML）
+- `reports/junit.xml`（JUnit 结果）
 
 ---
 
@@ -199,7 +248,7 @@ api/tasks.py → Celery → scan_task.py → engine.py: _create_plugins() → pl
 | ① 学习 Java/Python 编码规范 | 按 PEP 8 / PEP 257 / PEP 484 收敛为六类可判定条款并逐项自查 |
 | ② 编写核心模块代码 | `vulnscanner/plugins/csrf.py`（100 行）+ 接口层 `base.py`（104 行） |
 | ③ 实现模块间接口调用 | 实现层继承接口层，引擎侧只依赖 `BasePlugin.check()`；测试与演示均通过该契约驱动 |
-| ③ 测试可读性与可维护性 | 6 个 pytest 用例 + 独立运行演示 + 行数/函数长度/docstring/行宽四项度量 |
+| ③ 测试可读性与可维护性 | 6 个 pytest 用例 + 独立运行演示 + 行数/函数长度/docstring/行宽四项度量（实验八扩充至 53 个用例、语句覆盖率 100%） |
 | ④ 提交代码至 Git 仓库 | 本仓库，提交信息遵循 Conventional Commits |
 | ④ 编写 README 说明 | 即本文件 |
 
