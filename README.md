@@ -28,6 +28,13 @@ Vulnscanner/
 ├── reports/                      # 覆盖率与 JUnit 报告（生成物）
 │   └── integration/junit.xml     # 实验九集成测试 JUnit
 ├── docs/                         # 各实验报告与红绿/集成测试日志
+├── VulnScanner/               # 实验十：完整项目源码（后端/前端/靶场/部署）
+│   ├── backend/                  # FastAPI + Celery + 扫描引擎/插件/Payload
+│   ├── frontend/                 # Vue 3 + Element Plus + Vite
+│   ├── targets/                  # 9 个 PHP 漏洞靶场
+│   ├── nginx/                    # 开发/生产 Nginx 配置
+│   ├── docker-compose.prod.yml   # 生产编排（nginx/backend/worker/redis/targets）
+│   └── docs/实验十-综合项目实战报告.docx
 ├── demo/
 │   └── demo_csrf_standalone.py   # 独立运行演示，退出码即结果
 ├── requirements.txt              # 运行时依赖
@@ -272,6 +279,34 @@ pytest tests/test_integration.py -v
 | [#1](https://github.com/lvguaaa/Vulnscanner/issues/1) | 小写 `method="post"` 表单被跳过 | 检出 `missing_csrf_token` | 返回空列表，漏报 |
 | [#2](https://github.com/lvguaaa/Vulnscanner/issues/2) | 空 `csrf_token` value 被误判为已防护 | 检出 `missing_csrf_token` | 返回空列表，漏报 |
 | [#3](https://github.com/lvguaaa/Vulnscanner/issues/3) | `__RequestVerificationToken` 大小写不匹配 | 识别为已防护，返回 `[]` | 误报 `missing_csrf_token` |
+
+---
+
+## 实验十：综合项目实战
+
+从本实验起，课程交付的完整项目源码纳入 `VulnScanner/` 目录，与前期抽取的 CSRF 独立模块、测试和报告共同组成实验仓库。完整报告见 `docs/实验十-综合项目实战报告.docx`（同时保留在 `VulnScanner/docs/` 中，报告预留了 7 处系统界面截图占位）。
+
+完整项目为 **VulnScanner 自动化 Web 漏洞扫描系统**，包含：
+
+- 后端：FastAPI 接口、JWT 认证、Celery 异步任务、扫描引擎与 12 个注册插件（11 类漏洞检测 + nuclei 模板）、10 个 Payload 库、CVSS/CWE 计算、JSON/HTML 报告生成；
+- 前端：Vue 3 + Element Plus + ECharts，包含登录、仪表盘、创建任务、任务列表、任务详情、漏洞详情等页面，支持 WebSocket 实时进度与暗色模式；
+- 靶场：`targets/` 下 9 个 PHP 靶场与 `router.php`；
+- 部署：`docker-compose.prod.yml` 编排 nginx、backend、worker、redis、targets 5 个服务，入口为 `http://localhost:8082`。
+
+运行方式（在 `VulnScanner/` 目录）：
+
+```bash
+# 准备环境变量
+copy .env.example .env
+# 构建前端
+cd frontend && npm install && npm run build && cd ..
+# 启动生产编排
+docker compose -f docker-compose.prod.yml up -d --build
+# 健康检查
+curl http://localhost:8082/api/health
+```
+
+说明：默认演示 Token `vulnscanner2024` 仅用于本地课程演示，生产部署前应通过 `.env` 修改 `SCANNER_TOKEN` 与 `JWT_SECRET`。实验八/九的独立模块测试结果（53 个单元测试 + 8 个集成测试，合计 61 passed，语句覆盖率 100%）仍可在本仓库根目录复现。
 
 ---
 
